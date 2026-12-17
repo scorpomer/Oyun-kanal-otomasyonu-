@@ -39,12 +39,21 @@ def format_script(sections: List[Dict[str, Any]]) -> str:
     return "\n\n".join(blocks)
 
 
-def format_youtube_meta(meta: Dict[str, Any], sections: List[Dict[str, Any]]) -> str:
+_CHAPTER_START_RE = re.compile(r"^\s*0?0:00\b", re.MULTILINE)
+
+
+def with_chapters(meta: Dict[str, Any], sections: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Açıklamada bölüm listesi yoksa bölüm zamanlarını açıklamanın sonuna ekler."""
     chapters = "\n".join(f"{s['start']} {s['title']}" for s in sections if s.get("start"))
     description = meta["description"]
-    if chapters and "0:00" not in description:
+    if chapters and not _CHAPTER_START_RE.search(description):
         description += f"\n\nBölümler:\n{chapters}"
-    return f"Başlık: {meta['title']}\n\nAçıklama:\n{description}\n\nEtiketler: {', '.join(meta['tags'])}"
+    return dict(meta, description=description)
+
+
+def format_youtube_meta(meta: Dict[str, Any], sections: List[Dict[str, Any]]) -> str:
+    meta = with_chapters(meta, sections)
+    return f"Başlık: {meta['title']}\n\nAçıklama:\n{meta['description']}\n\nEtiketler: {', '.join(meta['tags'])}"
 
 
 def format_thumbnail(thumbnail: Dict[str, Any]) -> str:
@@ -82,14 +91,16 @@ def generate_workflow_output(
         channel=channel,
     )
     sections = package["script"]
+    youtube = with_chapters(package["youtube"], sections)
+    package["youtube"] = youtube
     return {
         "game": game_name,
         "plan": package["plan"],
         "script_sections": sections,
         "script_lines": [section["text"] for section in sections],
         "script_text": format_script(sections),
-        "youtube_meta": package["youtube"],
-        "youtube_meta_text": format_youtube_meta(package["youtube"], sections),
+        "youtube_meta": youtube,
+        "youtube_meta_text": format_youtube_meta(youtube, sections),
         "thumbnail": package["thumbnail"],
         "thumbnail_text": format_thumbnail(package["thumbnail"]),
         "shorts": package["shorts"],

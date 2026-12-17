@@ -343,35 +343,78 @@ def _merge_fields(generated: Any, fallback: Dict[str, Any], text_keys: tuple, li
     return merged if used else None
 
 
-def _valid_script(value: Any) -> List[Dict[str, Any]] | None:
-    if not isinstance(value, list):
+_TIME_RE = re.compile(r"^(?:(\d+):)?(\d{1,2}):([0-5]\d)$")
+
+
+def _parse_time(value: Any) -> int | None:
+    """"dakika:saniye" ya da "saat:dakika:saniye" biçimindeki zamanı saniyeye çevirir."""
+    if not _is_text(value):
         return None
-    sections = []
+    match = _TIME_RE.match(value.strip())
+    if not match:
+        return None
+    hours, minutes, seconds = (int(part) if part else 0 for part in match.groups())
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def _valid_script(value: Any, duration_minutes: int) -> List[Dict[str, Any]] | None:
+    """Model metnini yalnızca her bölümün metni ve geçerli, artan başlangıç zamanı varsa kabul eder."""
+    if not isinstance(value, list) or not value:
+        return None
+    total = duration_minutes * 60
+    starts: List[int] = []
     for item in value:
-        if isinstance(item, dict) and _is_text(item.get("text")):
-            sections.append(
-                {
-                    "title": item["title"].strip() if _is_text(item.get("title")) else f"Bölüm {len(sections) + 1}",
-                    "start": item["start"].strip() if _is_text(item.get("start")) else "",
-                    "text": item["text"].strip(),
-                }
-            )
-    return sections or None
+        if not isinstance(item, dict) or not _is_text(item.get("text")):
+            return None
+        start = _parse_time(item.get("start"))
+        if start is None or start >= total or (starts and start <= starts[-1]):
+            return None
+        starts.append(start)
+    sections = []
+    for index, item in enumerate(value):
+        end = starts[index + 1] if index + 1 < len(starts) else total
+        target = item.get("target_words")
+        if not (isinstance(target, int) and not isinstance(target, bool) and target > 0):
+            target = max(1, int((end - starts[index]) / 60 * WORDS_PER_MINUTE))
+        sections.append(
+            {
+                "title": item["title"].strip() if _is_text(item.get("title")) else f"Bölüm {index + 1}",
+                "start": _format_time(starts[index]),
+                "target_words": target,
+                "text": item["text"].strip(),
+            }
+        )
+    return sections
+
+
+_BEAT_TIME_RE = re.compile(r"^\s*\d+(?::[0-5]\d)?\s*-\s*\d+(?::[0-5]\d)?\s*(?:sn|saniye|s)?\s*$", re.IGNORECASE)
 
 
 def _valid_beats(value: Any) -> List[Dict[str, str]] | None:
-    if not isinstance(value, list):
+    """Shorts akışını yalnızca her vuruşun sesi ve geçerli zaman aralığı varsa kabul eder."""
+    if not isinstance(value, list) or not value:
         return None
-    beats = [
-        {
-            "time": item["time"].strip() if _is_text(item.get("time")) else "",
-            "voice": item["voice"].strip(),
-            "on_screen": item["on_screen"].strip() if _is_text(item.get("on_screen")) else "",
-        }
-        for item in value
-        if isinstance(item, dict) and _is_text(item.get("voice"))
-    ]
-    return beats or None
+    beats = []
+    for item in value:
+        if not isinstance(item, dict) or not _is_text(item.get("voice")) or not _is_text(item.get("time")):
+            return None
+        if not _BEAT_TIME_RE.match(item["time"]):
+            return None
+        beats.append(
+            {
+                "time": item["time"].strip(),
+                "voice": item["voice"].strip(),
+                "on_screen": item["on_screen"].strip() if _is_text(item.get("on_screen")) else "",
+            }
+        )
+    return beats
+
+
+def _with_fixed_tags(meta: Dict[str, Any] | None, channel: Dict[str, Any]) -> Dict[str, Any] | None:
+    """Kanalın sabit etiketlerini, etiketler nereden gelirse gelsin listeye ekler."""
+    if not meta:
+        return meta
+    return dict(meta, tags=list(dict.fromkeys([*meta.get("tags", []), *channel.get("sabit_etiketler", [])])))
 
 
 # ---------------------------------------------------------------------------
@@ -419,8 +462,11 @@ def generate_content_package(
                     generated.get("plan"), package["plan"],
                     ("title", "hook", "summary", "cta"), ("outline", "shot_list", "seo_tags"),
                 ),
-                "script": _valid_script(generated.get("script")),
-                "youtube": _merge_fields(generated.get("youtube"), package["youtube"], ("title", "description"), ("tags",)),
+                "script": _valid_script(generated.get("script"), duration_minutes),
+                "youtube": _with_fixed_tags(
+                    _merge_fields(generated.get("youtube"), package["youtube"], ("title", "description"), ("tags",)),
+                    channel,
+                ),
                 "thumbnail": _merge_fields(generated.get("thumbnail"), package["thumbnail"], ("text", "visual", "prompt")),
                 "shorts": None,
             }
